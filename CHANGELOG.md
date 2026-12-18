@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Hot+Cool: setting the Thermostat to Heat while the fan was off sent only `hmod: HEAT`, so the device stayed off while HomeKit showed it heating (#52). Turning heat on now also turns the fan on, in the same command, as the MyDyson app does. The Thermostat also reports Off while the fan is off, even when heating mode is still set. Thanks to @mattdea for the report and the fix.
+- Hot+Cool: heat switched on right after the fan was turned off, before the device confirmed it, ran without the fan. The Thermostat and the Heater now always ask for fan power with heat; it is skipped only when the fan is really on. Powering the fan this way applies the same activation defaults (auto mode, oscillation, Night Mode) as turning it on from the purifier.
 
 ## [1.4.8] - 2026-10-30
 

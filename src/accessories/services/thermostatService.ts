@@ -135,11 +135,9 @@ export class ThermostatService extends BaseService<DysonLinkDevice> {
       }
       // The heater only runs while the fan is on, as in the Dyson app. Both are
       // queued in the same tick so they go out as a single MQTT command.
-      const commands = [this.device.setHeating(true)];
-      if (!this.device.getState().isOn) {
-        commands.push(this.device.setFanPower(true));
-      }
-      await Promise.all(commands);
+      // setFanPower skips itself when the fan is on, and still powers on after
+      // an OFF the device hasn't confirmed yet (reported isOn is stale then).
+      await Promise.all([this.device.setHeating(true), this.device.setFanPower(true)]);
     });
   }
 

@@ -344,6 +344,59 @@ describe('ThermostatService', () => {
       );
     });
 
+    it('should power the fan back on when set to HEAT (1) right after an unconfirmed fan OFF', async () => {
+      mockMqttClient._emit('message', {
+        topic: 'status',
+        payload: Buffer.from('{}'),
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'ON', hmod: 'OFF' } },
+      });
+      // The OFF goes out, but the device has not reported it yet
+      await device.setFanPower(false);
+      expect(device.getState().isOn).toBe(true);
+      mockMqttClient.publishCommand.mockClear();
+
+      await targetStateSetHandler(1);
+      await flushCommands();
+
+      expect(mockMqttClient.publishCommand).toHaveBeenCalledTimes(1);
+      expect(mockMqttClient.publishCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ fpwr: 'ON', hmod: 'HEAT' }),
+        }),
+      );
+    });
+
+    it('should power an HP02 (gen1) on with fmod and heating in one command', async () => {
+      const gen1Client = createMockMqttClient();
+      const gen1Device = new DysonLinkDevice(
+        { ...defaultDeviceInfo, productType: '455' },
+        vi.fn().mockReturnValue(gen1Client),
+      );
+      await gen1Device.connect();
+      const gen1Service = createMockService();
+      const accessory = {
+        displayName: 'HP02',
+        getServiceById: vi.fn().mockReturnValue(undefined),
+        addService: vi.fn().mockReturnValue(gen1Service),
+      } as unknown as PlatformAccessory;
+      new ThermostatService({ accessory, device: gen1Device, api: mockApi, log: mockLog });
+      const char = gen1Service.getCharacteristic(mockApi.hap.Characteristic.TargetHeatingCoolingState);
+      const setHandler = (char!.onSet as Mock).mock.calls[0][0] as (value: unknown) => Promise<void>;
+
+      await setHandler(1);
+      await flushCommands();
+
+      expect(gen1Client.publishCommand).toHaveBeenCalledTimes(1);
+      expect(gen1Client.publishCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ fmod: 'FAN', hmod: 'HEAT' }),
+        }),
+      );
+      expect(gen1Client.publishCommand).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ fpwr: expect.anything() }) }),
+      );
+    });
+
     it('should only turn heating off, leaving the fan, when set to OFF (0)', async () => {
       mockMqttClient._emit('message', {
         topic: 'status',
