@@ -254,11 +254,43 @@ describe('ThermostatService', () => {
       mockMqttClient._emit('message', {
         topic: 'status',
         payload: Buffer.from('{}'),
-        data: { msg: 'STATE-CHANGE', 'product-state': { hmod: 'HEAT' } },
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'ON', hmod: 'HEAT' } },
       });
 
       const result = currentStateGetHandler();
       expect(result).toBe(1);
+    });
+  });
+
+  describe('heating state while the fan is off', () => {
+    it('should report OFF when heating mode is on but the fan is off', () => {
+      mockMqttClient._emit('message', {
+        topic: 'status',
+        payload: Buffer.from('{}'),
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'OFF', hmod: 'HEAT' } },
+      });
+
+      expect(currentStateGetHandler()).toBe(0);
+      expect(targetStateGetHandler()).toBe(0);
+    });
+
+    it('should push OFF to HomeKit when the fan turns off with heating mode on', () => {
+      mockMqttClient._emit('message', {
+        topic: 'status',
+        payload: Buffer.from('{}'),
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'ON', hmod: 'HEAT' } },
+      });
+      mockService.updateCharacteristic.mockClear();
+
+      mockMqttClient._emit('message', {
+        topic: 'status',
+        payload: Buffer.from('{}'),
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'OFF', hmod: 'HEAT' } },
+      });
+
+      const Characteristic = mockApi.hap.Characteristic;
+      expect(mockService.updateCharacteristic).toHaveBeenCalledWith(Characteristic.CurrentHeatingCoolingState, 0);
+      expect(mockService.updateCharacteristic).toHaveBeenCalledWith(Characteristic.TargetHeatingCoolingState, 0);
     });
   });
 
@@ -272,17 +304,24 @@ describe('ThermostatService', () => {
       mockMqttClient._emit('message', {
         topic: 'status',
         payload: Buffer.from('{}'),
-        data: { msg: 'STATE-CHANGE', 'product-state': { hmod: 'HEAT' } },
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'ON', hmod: 'HEAT' } },
       });
 
       const result = targetStateGetHandler();
       expect(result).toBe(1);
     });
 
-    it('should call setHeating(true) when set to HEAT (1)', async () => {
+    it('should only set heating mode when set to HEAT (1) with the fan on', async () => {
+      mockMqttClient._emit('message', {
+        topic: 'status',
+        payload: Buffer.from('{}'),
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'ON', hmod: 'OFF' } },
+      });
+
       await targetStateSetHandler(1);
       await flushCommands();
 
+      expect(mockMqttClient.publishCommand).toHaveBeenCalledTimes(1);
       expect(mockMqttClient.publishCommand).toHaveBeenCalledWith(
         expect.objectContaining({
           msg: 'STATE-SET',
@@ -292,10 +331,83 @@ describe('ThermostatService', () => {
       );
     });
 
-    it('should call setHeating(false) when set to OFF (0)', async () => {
+    it('should turn the fan on with heating in one command when set to HEAT (1) with the fan off', async () => {
+      await targetStateSetHandler(1);
+      await flushCommands();
+
+      expect(mockMqttClient.publishCommand).toHaveBeenCalledTimes(1);
+      expect(mockMqttClient.publishCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          msg: 'STATE-SET',
+          data: expect.objectContaining({ fpwr: 'ON', hmod: 'HEAT' }),
+        }),
+      );
+    });
+
+    it('should power the fan back on when set to HEAT (1) right after an unconfirmed fan OFF', async () => {
+      mockMqttClient._emit('message', {
+        topic: 'status',
+        payload: Buffer.from('{}'),
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'ON', hmod: 'OFF' } },
+      });
+      // The OFF goes out, but the device has not reported it yet
+      await device.setFanPower(false);
+      expect(device.getState().isOn).toBe(true);
+      mockMqttClient.publishCommand.mockClear();
+
+      await targetStateSetHandler(1);
+      await flushCommands();
+
+      expect(mockMqttClient.publishCommand).toHaveBeenCalledTimes(1);
+      expect(mockMqttClient.publishCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ fpwr: 'ON', hmod: 'HEAT' }),
+        }),
+      );
+    });
+
+    it('should power an HP02 (gen1) on with fmod and heating in one command', async () => {
+      const gen1Client = createMockMqttClient();
+      const gen1Device = new DysonLinkDevice(
+        { ...defaultDeviceInfo, productType: '455' },
+        vi.fn().mockReturnValue(gen1Client),
+      );
+      await gen1Device.connect();
+      const gen1Service = createMockService();
+      const accessory = {
+        displayName: 'HP02',
+        getServiceById: vi.fn().mockReturnValue(undefined),
+        addService: vi.fn().mockReturnValue(gen1Service),
+      } as unknown as PlatformAccessory;
+      new ThermostatService({ accessory, device: gen1Device, api: mockApi, log: mockLog });
+      const char = gen1Service.getCharacteristic(mockApi.hap.Characteristic.TargetHeatingCoolingState);
+      const setHandler = (char!.onSet as Mock).mock.calls[0][0] as (value: unknown) => Promise<void>;
+
+      await setHandler(1);
+      await flushCommands();
+
+      expect(gen1Client.publishCommand).toHaveBeenCalledTimes(1);
+      expect(gen1Client.publishCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ fmod: 'FAN', hmod: 'HEAT' }),
+        }),
+      );
+      expect(gen1Client.publishCommand).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ fpwr: expect.anything() }) }),
+      );
+    });
+
+    it('should only turn heating off, leaving the fan, when set to OFF (0)', async () => {
+      mockMqttClient._emit('message', {
+        topic: 'status',
+        payload: Buffer.from('{}'),
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'ON', hmod: 'HEAT' } },
+      });
+
       await targetStateSetHandler(0);
       await flushCommands();
 
+      expect(mockMqttClient.publishCommand).toHaveBeenCalledTimes(1);
       expect(mockMqttClient.publishCommand).toHaveBeenCalledWith(
         expect.objectContaining({
           data: { hmod: 'OFF' },
@@ -362,7 +474,7 @@ describe('ThermostatService', () => {
       mockMqttClient._emit('message', {
         topic: 'status',
         payload: Buffer.from('{}'),
-        data: { msg: 'STATE-CHANGE', 'product-state': { hmod: 'HEAT' } },
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'ON', hmod: 'HEAT' } },
       });
 
       const Characteristic = mockApi.hap.Characteristic;
@@ -437,6 +549,7 @@ describe('ThermostatService', () => {
         data: {
           msg: 'CURRENT-STATE',
           'product-state': {
+            fpwr: 'ON',
             hmod: 'HEAT',
             tact: '2952', // ~22°C
             hmax: '2981', // 25°C
@@ -470,7 +583,7 @@ describe('ThermostatService', () => {
       mockMqttClient._emit('message', {
         topic: 'status',
         payload: Buffer.from('{}'),
-        data: { msg: 'STATE-CHANGE', 'product-state': { hmod: 'HEAT' } },
+        data: { msg: 'STATE-CHANGE', 'product-state': { fpwr: 'ON', hmod: 'HEAT' } },
       });
 
       mockService.updateCharacteristic.mockClear();
@@ -504,6 +617,7 @@ describe('ThermostatService', () => {
         data: {
           msg: 'CURRENT-STATE',
           'product-state': {
+            fpwr: 'ON',
             hmod: 'HEAT',
             tact: '2932', // ~20°C
             hmax: '2961', // ~23°C

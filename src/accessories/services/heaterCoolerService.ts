@@ -148,12 +148,10 @@ export class HeaterCoolerService extends BaseService<DysonLinkDevice> {
     await this.runCommand('set heater active', async () => {
       if (active) {
         // Turn on heating mode and make sure the fan runs. Both are queued in
-        // the same tick so they go out as a single MQTT command.
-        const commands = [this.device.setHeating(true)];
-        if (!this.device.getState().isOn) {
-          commands.push(this.device.setFanPower(true));
-        }
-        await Promise.all(commands);
+        // the same tick so they go out as a single MQTT command. setFanPower
+        // skips itself when the fan is on, and still powers on after an OFF
+        // the device hasn't confirmed yet (reported isOn is stale then).
+        await Promise.all([this.device.setHeating(true), this.device.setFanPower(true)]);
       } else {
         // Turn off heating mode (fan may stay on)
         await this.device.setHeating(false);

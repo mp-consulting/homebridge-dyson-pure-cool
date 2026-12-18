@@ -41,7 +41,7 @@ const HEATING_STATE = {
  * ThermostatService handles the HomeKit Thermostat service for HP models
  *
  * Maps HomeKit characteristics to Dyson device state:
- * - CurrentHeatingCoolingState: OFF (0) or HEAT (1) based on heatingEnabled
+ * - CurrentHeatingCoolingState: OFF (0) or HEAT (1): HEAT while heating is enabled and the fan runs
  * - TargetHeatingCoolingState: OFF (0) or HEAT (1) for control
  * - CurrentTemperature: Current room temperature
  * - TargetTemperature: Target heating temperature
@@ -127,7 +127,18 @@ export class ThermostatService extends BaseService<DysonLinkDevice> {
   private async handleTargetStateSet(value: CharacteristicValue): Promise<void> {
     const heating = value === HEATING_STATE.HEAT;
     this.log.debug('Set TargetHeatingCoolingState ->', heating ? 'HEAT' : 'OFF');
-    await this.runCommand('set heating mode', () => this.device.setHeating(heating));
+    await this.runCommand('set heating mode', async () => {
+      if (!heating) {
+        // Turn off heating mode (the fan may stay on)
+        await this.device.setHeating(false);
+        return;
+      }
+      // The heater only runs while the fan is on, as in the Dyson app. Both are
+      // queued in the same tick so they go out as a single MQTT command.
+      // setFanPower skips itself when the fan is on, and still powers on after
+      // an OFF the device hasn't confirmed yet (reported isOn is stale then).
+      await Promise.all([this.device.setHeating(true), this.device.setFanPower(true)]);
+    });
   }
 
   /**
@@ -166,7 +177,8 @@ export class ThermostatService extends BaseService<DysonLinkDevice> {
   }
 
   private getHeatingState(state: DeviceState): number {
-    return state.heatingEnabled ? HEATING_STATE.HEAT : HEATING_STATE.OFF;
+    // The heater is idle while the fan is off, even with heating mode on
+    return state.isOn && state.heatingEnabled ? HEATING_STATE.HEAT : HEATING_STATE.OFF;
   }
 
   /**

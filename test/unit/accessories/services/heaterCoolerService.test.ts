@@ -256,6 +256,28 @@ describe('HeaterCoolerService', () => {
       );
     });
 
+    it('should power the fan back on when set to 1 right after an unconfirmed fan OFF', async () => {
+      mockMqttClient._emit('message', {
+        topic: 'status',
+        payload: Buffer.from('{}'),
+        data: { msg: 'STATE-CHANGE', 'product-state': { fmod: 'FAN', hmod: 'OFF' } },
+      });
+      // The OFF goes out, but the device has not reported it yet
+      await device.setFanPower(false);
+      expect(device.getState().isOn).toBe(true);
+      mockMqttClient.publishCommand.mockClear();
+
+      await activeSetHandler(1);
+      await flushCommands();
+
+      expect(mockMqttClient.publishCommand).toHaveBeenCalledTimes(1);
+      expect(mockMqttClient.publishCommand).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ fmod: 'FAN', hmod: 'HEAT' }),
+        }),
+      );
+    });
+
     it('should throw HapStatusError when the device is disconnected on GET', async () => {
       mockMqttClient.isConnected.mockReturnValue(false);
       expect(() => activeGetHandler()).toThrow(
