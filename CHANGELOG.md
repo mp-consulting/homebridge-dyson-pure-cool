@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Hot+Cool: setting the Thermostat to Heat while the fan was off sent only `hmod: HEAT`, so the device stayed off while HomeKit showed it heating (#52). Turning heat on now also turns the fan on, in the same command, as the MyDyson app does. The Thermostat also reports Off while the fan is off, even when heating mode is still set. Thanks to @mattdea for the report and the fix.
+
 ## [1.4.8] - 2026-10-30
 
 ### Fixed
